@@ -72,7 +72,7 @@ export default {
     this.renderChart();
   },
 
-  beforeDestroy() {
+  beforeUnmount() {
     if (this._stopTimer) { clearTimeout(this._stopTimer); this._stopTimer = null; }
     if (this.animationFrameId) {
       cancelAnimationFrame(this.animationFrameId);

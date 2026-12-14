@@ -128,7 +128,7 @@ export default {
       required: true
     },
     fromLyrics: {
-      type: Array,
+      type: Object,
       required: true
     },
     currentIndex: {
@@ -172,7 +172,7 @@ export default {
   },
   computed: {
     currentSong() {
-      return this.musicinfo[this.currentIndex];
+      return this.musicinfo[this.currentIndex] || {};
     },
     volumeIcon() {
       if (this.localVolume === 0) return 'mdi-volume-mute';
@@ -184,6 +184,8 @@ export default {
   watch: {
     // 监听 currentIndex 变化，加载新歌词
     currentIndex() {
+      this.stopLyricUpdate();
+      this.startLyricUpdate();
       this.loadLyrics();
       this.scrollToCurrentSong();
     },
@@ -249,6 +251,7 @@ export default {
     },
     // 启动歌词更新定时器
     startLyricUpdate() {
+      if (this.lyricInterval || !this.currentSong.lrc || !this.isPlaying) return;
       this.lyricInterval = setInterval(() => {
         this.updateLyric();
       }, 100);
@@ -266,7 +269,6 @@ export default {
         this.togglePlay();
       } else {
         this.$emit("update:current-index", index);
-        this.$emit("update:is-playing", true);
       }
     },
     // 切换播放/暂停状态（统一通过父组件处理，确保 AudioContext 在 play 之前就绪）
@@ -275,13 +277,13 @@ export default {
     },
     // 播放下一首
     nextTrack() {
+      if (!this.musicinfo.length) return;
       const nextIndex = (this.currentIndex + 1) % this.musicinfo.length;
       this.$emit("update:current-index", nextIndex);
-      this.$emit("update:is-playing", true);
     },
     // 滚动到当前播放的歌曲
     scrollToCurrentSong() {
-      const currentSongItem = this.$refs.songItems[this.currentIndex];
+      const currentSongItem = this.$refs.songItems?.[this.currentIndex];
       if (currentSongItem) {
         currentSongItem.$el.scrollIntoView({ behavior: "smooth", block: "center" });
       }
@@ -290,7 +292,7 @@ export default {
       this.currentTime = this.audioPlayer.currentTime;
     },
     updateDuration() {
-      this.duration = this.audioPlayer.duration;
+      this.duration = this.audioPlayer.duration || 0;
     },
     seek(time) {
       this.audioPlayer.currentTime = time;
@@ -323,16 +325,16 @@ export default {
     }else{
         if(this.isPlaying == true){  //若从主件打开播放，则需打开歌词定时器
             this.startLyricUpdate();
-            this.duration = this.audioPlayer.duration;  //从主件打开播放,audio已加载完，不会再监听
+            this.duration = this.audioPlayer.duration || 0;  //从主件打开播放,audio已加载完，不会再监听
         }
         this.loadLyrics(); // 若之前无数据则初始化加载歌词
     }
     this.audioPlayer.addEventListener('timeupdate', this.updateTime);
     this.audioPlayer.addEventListener('loadedmetadata', this.updateDuration);
-    this.duration = this.audioPlayer.duration;
+    this.duration = this.audioPlayer.duration || 0;
     this.scrollToCurrentSong();
   },
-  beforeDestroy() {
+  beforeUnmount() {
     this.stopLyricUpdate(); // 清除定时器
     this.audioPlayer.removeEventListener('timeupdate', this.updateTime);
     this.audioPlayer.removeEventListener('loadedmetadata', this.updateDuration);

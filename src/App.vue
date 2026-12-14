@@ -7,9 +7,8 @@
       </div>
     </transition>
 
-    <video autoplay loop muted class="video-bg" id="bg-video" ref="VdPlayer"
+    <video v-if="videosrc" :src="videosrc" autoplay loop muted playsinline class="video-bg" id="bg-video" ref="VdPlayer"
     :style="xs?{height: '100%',width: '100%',top: '0',left:'0'}:(sm?{height: '98%',width: '98%',top: '1%',left:' 1%','border-radius': '16px'}:{height: '96.6%',width: '99%',top: '1.7%',left:' 0.5%','border-radius': '16px',})">
-        <source :src=videosrc type="video/mp4">
     </video>
 
     <div class="floating-switch-container">
@@ -37,14 +36,14 @@
                       <div v-if="audioLoading" class="loading-spinner">
                           <v-progress-circular indeterminate></v-progress-circular>
                       </div>
-                      <span ref="audiotitle" class="musicplayer-text"
+                      <span class="musicplayer-text"
                         style="top: 1.6rem;font-weight: bolder;"
-                      >{{ musicinfo?.[0]?.title }}</span>
-                      <span ref="audioauthor" class="musicplayer-text"
+                      >{{ currentSong?.title }}</span>
+                      <span class="musicplayer-text"
                         style="bottom: 1.4rem;"
-                      >{{ musicinfo?.[0]?.author }}</span>
-                      <audio v-show="false" ref="audioPlayer" crossorigin="anonymous" :src="musicinfo?.[0]?.url"
-                      @waiting="onWaiting"
+                      >{{ currentSong?.author }}</span>
+                      <audio v-show="false" ref="audioPlayer" crossorigin="anonymous" :src="currentSong?.url"
+                      preload="none" @ended="nextTrack" @error="resetPlayback" @waiting="onWaiting"
                       @canplay="onCanPlay">
                       </audio>
                       <div style="display: flex; flex-direction: column; align-items: center; gap: 1px;">
@@ -82,7 +81,7 @@
                     <template v-slot:title>
                     <span>Tags</span>
                     </template>
-                    <v-chip v-for="item in personalizedtags" density="compact" link class="ma-1" size="small">
+                    <v-chip v-for="item in personalizedtags" :key="item" density="compact" link class="ma-1" size="small">
                     {{item}}
                     </v-chip>
                 </v-card>
@@ -127,7 +126,7 @@
             </v-col>
 
             <v-col cols="12" md="8" lg="9" style="height: 100vh;" :style="xs||sm ?{}:{'overflow': 'auto'}">
-                <homeright :configdata=configdata :formattedTime=formattedTime
+                <homeright :configdata=configdata :active="!isloading && !isClearScreen"
                 :formattedDate=formattedDate :projectcards=projectcards></homeright>
             </v-col>
         </v-row>

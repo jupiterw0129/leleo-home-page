@@ -6,7 +6,7 @@ import polarchart from './components/polarchart.vue';
 import MusicEntrance from './components/MusicEntrance.vue';
 import config from './config.js';
 import { getCookie } from './utils/cookieUtils.js';
-import { setMeta,getFormattedTime,getFormattedDate,dataConsole } from './utils/common.js';
+import { setMeta,getFormattedDate,dataConsole } from './utils/common.js';
 import { useDisplay } from 'vuetify'
 import { animate } from 'animejs'
 
@@ -40,7 +40,6 @@ export default {
         if (hash) return hash[1];
         return extractShareId(localStorage.getItem('ceru-share-id')) || config.musicPlayer.shareId;
       })(),
-      formattedTime:"",
       formattedDate:"",
       configdata: config,
       dialog1: false,
@@ -51,8 +50,8 @@ export default {
       isPlaying:false,
       playlistIndex: 0,
       audioLoading: false,
-      volume: parseInt(localStorage.getItem('music-volume')) || 70,
-      musicinfo: null,
+      volume: Math.min(100, Math.max(0, Number(localStorage.getItem('music-volume') ?? 70) || 0)),
+      musicinfo: [],
       musicinfoLoading:false,
       lyrics:{},
       socialPlatformIcons: null,
@@ -123,85 +122,45 @@ export default {
     
     imageurl = this.setMainProperty(imageurl);
 
-    //异步等待背景壁纸包括视频壁纸加载完成后再显示页面
-    const loadImage = () => {
-        const imageUrls = [
-          config.avatar,
-          ...config.projectcards.map(item => item.img)
-        ];
-        return new Promise((resolve, reject) => {
-          const imagePromises = imageUrls.map((url) => {
-            return new Promise((resolve, reject) => {
-                const imgs = new Image();
-                imgs.src = url;
-                imgs.onload = () => resolve();
-                imgs.onerror = (err) => reject(err);
-            });
-          })
-
-          // 设置超时机制：2.5秒
-          const timeoutPromise = new Promise((resolve) => {
-            setTimeout(() => {
-              resolve();
-            }, 2500);
-          });
-          
-          // 等待所有图片加载完成或超时
-          Promise.race([Promise.all(imagePromises), timeoutPromise]).then(()=>{
-            if(imageurl){
-              const img = new Image();
-              img.src = imageurl;
-              // resolve() 函数通将一个 Promise 对象从未完成状态转变为已完成状态
-              img.onload = () => {resolve();};
-              img.onerror = (err) => {reject(err);};
-            }else{
-              const video = this.$refs.VdPlayer;
-              video.onloadedmetadata = () => {
-                setTimeout(() => {
-                }, "200");  
-                resolve();
-              };
-              video.onerror = (err) => {resolve();};
-            }
-          })
-        });
-     };
-
-    const startClock = () => {
-      const tick = () => {
-        const now = new Date();
-        this.formattedTime = this.getFormattedTime(now);
-        const msToNextSecond = 1000 - now.getMilliseconds();
-        this.clockTimer = setTimeout(tick, msToNextSecond);
-      };
-      const msToNextSecond = 1000 - Date.now() % 1000;
-      this.clockTimer = setTimeout(tick, msToNextSecond);
+    // The home page only shows the date. The pixel clock owns its own timer.
+    const updateDate = () => {
+      const now = new Date();
+      this.formattedDate = this.getFormattedDate(now);
+      const midnight = new Date(now);
+      midnight.setHours(24, 0, 0, 0);
+      this.clockTimer = setTimeout(updateDate, midnight - now);
     };
+    updateDate();
 
-    loadImage().then(() => {
-        this.formattedTime =  this.getFormattedTime(new Date());
-        this.formattedDate =  this.getFormattedDate(new Date());
-        startClock();
-        setTimeout(() => {
-          this.isloading = false;
-        }, "500");          
-      }).catch((err) => {
-        console.error('壁纸加载失败:', err);
-        startClock();
-        setTimeout(() => {
-          this.isloading = false;
-        }, "100");  
-      });
-
-      await this.getMusicInfo();  //获取音乐数据
-      this.setupAudioListener();  //设置 ended 事件监听器，当歌曲播放结束时自动调用 nextTrack 方法。
+    // Wait for the wallpaper only. A failed thumbnail or stalled video must not block entry.
+    await this.$nextTick();
+    const media = imageurl ? new Image() : this.$refs.VdPlayer;
+    if (media) {
+      const ready = imageurl ? 'load' : 'loadeddata';
+      const finish = () => {
+        clearTimeout(timer);
+        media.removeEventListener(ready, finish);
+        media.removeEventListener('error', finish);
+        this.releaseWallpaper = null;
+        this.isloading = false;
+      };
+      const timer = setTimeout(finish, 1800);
+      this.releaseWallpaper = finish;
+      media.addEventListener(ready, finish);
+      media.addEventListener('error', finish);
+      if (imageurl) media.src = imageurl;
+      else if (media.readyState >= 2 || media.error) finish();
+    } else {
+      this.isloading = false;
+    }
+    this.getMusicInfo();
   },
 
   beforeUnmount() {
-    if (this.clockTimer) { clearTimeout(this.clockTimer); this.clockTimer = null; }
-    if (this.$refs.audioPlayer) {
-      this.$refs.audioPlayer.removeEventListener('ended', this.nextTrack);
-    }
+    this.releaseWallpaper?.();
+    clearTimeout(this.clockTimer);
+    this.playlistRequest?.abort();
+    this.clearPrefetch();
     if (this.audioContext) {
       this.audioContext.close();
       this.audioContext = null;
@@ -273,12 +232,10 @@ export default {
   },
   
   methods: {
-    getCookie,setMeta,getFormattedTime,getFormattedDate,dataConsole,
+    getCookie,setMeta,getFormattedDate,dataConsole,
 
     openMusicSpace() {
-      this.$refs.audioPlayer?.pause();
-      this.isPlaying = false;
-      this._stopAvatarSpin();
+      this.updateIsPlaying(false);
       const foliaUrl = this.configdata.folia?.url || config.folia?.url;
       if (foliaUrl) {
         const target = new URL(foliaUrl);
@@ -360,17 +317,19 @@ export default {
     },
     
     async getMusicInfo(){
+      this.playlistRequest?.abort();
+      const controller = new AbortController();
+      this.playlistRequest = controller;
+      const timer = setTimeout(() => controller.abort(), 8000);
       this.musicinfoLoading = true;
       try {
         const cfg = this.configdata.musicPlayer;
         if (cfg.mode === 'ceru-share') {
           const shareId = this.ceruShareId;
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 8000);
           const res = await fetch(`/api/share/playlist/${shareId}`, { signal: controller.signal });
-          clearTimeout(timer);
           if (!res.ok) throw new Error('网络请求失败: ' + res.status);
           const data = await res.json();
+          if (controller.signal.aborted) return false;
           this.musicinfo = (data.data.playlist.songs || []).map(song => ({
             title: song.name,
             author: song.singer,
@@ -379,25 +338,34 @@ export default {
             lrc: '',
           }));
         } else {
-          const response = await fetch(`https://api.i-meto.com/meting/api?server=${cfg.server}&type=${cfg.type}&id=${cfg.id}`);
+          const response = await fetch(`https://api.i-meto.com/meting/api?server=${cfg.server}&type=${cfg.type}&id=${cfg.id}`, { signal: controller.signal });
           if (!response.ok) throw new Error('网络请求失败');
-          this.musicinfo = await response.json();
+          const songs = await response.json();
+          if (controller.signal.aborted || !Array.isArray(songs)) return false;
+          this.musicinfo = songs;
         }
-        this.musicinfoLoading = false;
+        this.playlistIndex = 0;
+        this.lyrics = {};
+        return true;
       } catch (error) {
-        console.error('音乐加载失败:', error.message || error);
-        this.musicinfoLoading = false;
+        if (!controller.signal.aborted) console.error('音乐加载失败:', error.message || error);
+        return false;
+      } finally {
+        clearTimeout(timer);
+        if (this.playlistRequest === controller) {
+          this.musicinfoLoading = false;
+          this.playlistRequest = null;
+        }
       }
     },
-    updateCeruShareId(newId) {
+    async updateCeruShareId(newId) {
       const id = extractShareId(newId);
       if (id) {
         this.ceruShareId = id;
         localStorage.setItem('ceru-share-id', id);
         // 跨域同步：更新 URL hash，其他域名打开相同 URL 即可同步歌单
         window.location.hash = 'share=' + id;
-        this.getMusicInfo();
-        this.updateAudio();
+        if (await this.getMusicInfo()) this.updateAudio();
       }
     },
     musicplayershow(val) {
@@ -492,10 +460,6 @@ export default {
       if (el) { el.style.transform = ''; el.style.willChange = '' }
     },
 
-    setupAudioListener() {
-      this.$refs.audioPlayer.addEventListener('ended', this.nextTrack);
-    },
-
     /**
      * 初始化 AudioContext + AnalyserNode（首次播放时调用）
      * createMediaElementSource 对同一个 audio 元素只能调用一次，因此做幂等处理
@@ -519,42 +483,26 @@ export default {
     },
 
     togglePlay() {
-      if (!this.isPlaying) {
-        this.ensureAudioContext().then(() => {
-          this.audioPlayer.play();
-          this._startAvatarSpin();
-        });
-        this.isVdMuted = true;
-      } else {
-        this.audioPlayer.pause();
-        this.isVdMuted = false;
-        this._stopAvatarSpin();
-      }
-      this.isPlaying = !this.musicinfoLoading && !this.isPlaying;
+      this.updateIsPlaying(!this.isPlaying);
     },
-
     previousTrack() {
-      this.playlistIndex = this.playlistIndex > 0 ? this.playlistIndex - 1 : this.musicinfo.length - 1;
-      this.updateAudio();
+      if (!this.musicinfo.length) return;
+      this.updateCurrentIndex((this.playlistIndex + this.musicinfo.length - 1) % this.musicinfo.length);
     },
     nextTrack() {
-      this.playlistIndex = this.playlistIndex < this.musicinfo.length - 1 ? this.playlistIndex + 1 : 0;
-      this.updateAudio();
+      if (!this.musicinfo.length) return;
+      this.updateCurrentIndex((this.playlistIndex + 1) % this.musicinfo.length);
     },
-    updateAudio() {
-      this.audioLoading = true;
-      this.audioPlayer.src = this.currentSong.url;
-      this.audioPlayer.volume = this.volume / 100;
-      this.$refs.audiotitle.innerText = this.currentSong.title;
-      this.$refs.audioauthor.innerText = this.currentSong.author;
-      this.isPlaying = true;
-      this.ensureAudioContext().then(() => {
-        this.audioPlayer.play();
-        this._startAvatarSpin();
-      });
+    async updateAudio() {
       this.clearPrefetch();
+      await this.$nextTick(); // Vue has bound the new source before play().
+      if (!this.currentSong?.url) return this.updateIsPlaying(false);
+      this.audioLoading = this.audioPlayer.readyState < 3;
+      if (this.audioPlayer.ended) this.audioPlayer.currentTime = 0;
+      this.updateIsPlaying(true);
     },
     preloadNext() {
+      if (!this.isPlaying || this.musicinfo.length < 2 || navigator.connection?.saveData) return;
       const nextIndex = (this.playlistIndex + 1) % this.musicinfo.length;
       const nextUrl = this.musicinfo[nextIndex]?.url;
       if (!nextUrl) return;
@@ -566,34 +514,52 @@ export default {
       document.head.appendChild(link);
     },
     clearPrefetch() {
+      clearTimeout(this.prefetchTimer);
       document.head.querySelectorAll('link[data-audio-prefetch]').forEach(el => el.remove());
     },
     updateCurrentIndex(index) {
+      if (!this.musicinfo[index] || this.musicinfoLoading) return;
       this.playlistIndex = index;
       this.updateAudio();
     },
-    updateIsPlaying(isPlaying) {
-      if (isPlaying) {
-        this.ensureAudioContext().then(() => {
-          this.audioPlayer.play();
-          this._startAvatarSpin();
-        });
-      } else {
-        this.audioPlayer.pause();
-        this._stopAvatarSpin();
+    async updateIsPlaying(play) {
+      const audio = this.audioPlayer;
+      if (!audio) return;
+      if (!play) {
+        audio.pause();
+        this.resetPlayback();
+        return;
       }
-      this.isPlaying = isPlaying;
+      if (!this.currentSong?.url || this.musicinfoLoading) return;
+      this.isPlaying = true;
+      const song = this.currentSong;
+      try {
+        await this.ensureAudioContext();
+        if (!this.isPlaying || song !== this.currentSong) return;
+        audio.volume = this.volume / 100;
+        await audio.play();
+        if (this.isPlaying && song === this.currentSong) this._startAvatarSpin();
+      } catch (error) {
+        if (song === this.currentSong && error.name !== 'AbortError') this.resetPlayback();
+      }
+    },
+    resetPlayback() {
+      this.audioLoading = false;
+      this.isPlaying = false;
+      this._stopAvatarSpin();
+      this.clearPrefetch();
     },
     updateLyrics(lyrics){
       this.lyrics = lyrics;
     },
     // 监听等待事件（缓冲不足）
     onWaiting() {
-      this.audioLoading = true;
+      this.audioLoading = this.isPlaying;
     },
     onCanPlay() {
       this.audioLoading = false;
-      setTimeout(() => this.preloadNext(), 2000);
+      this.clearPrefetch();
+      this.prefetchTimer = setTimeout(() => this.preloadNext(), 2000);
     },
     expandSwitch() {
       this.isExpanded = true;

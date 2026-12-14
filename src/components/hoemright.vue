@@ -15,7 +15,7 @@
 					hide-details="true"
 					clearable
 					aria-label="搜索关键词或输入网址"
-					@keyup.enter="performSearch"
+					@keydown.enter="performSearch"
 					>
 					<template v-slot:prepend-inner>
 						<v-menu>
@@ -209,7 +209,7 @@ export default {
     components: {
         typewriter,turntable
     },
-    props: ['configdata','formattedTime','formattedDate','projectcards'],
+    props: ['configdata','active','formattedDate','projectcards'],
 	data() {
 		return {
 			searchQuery: '',
@@ -224,7 +224,7 @@ export default {
 			clockTime: '',
 			clockTimer: null,
 			clockGlitch: false,
-			_glitchTimer: null,
+			glitchTimer: null,
 			paintedCells: (() => {
 				try { return JSON.parse(localStorage.getItem('leleo-painted-cells') || '{}'); }
 				catch (_) { return {}; }
@@ -246,17 +246,19 @@ export default {
     mounted() {
       this.visitStats = this.readVisitStats();
       this.initSnake();
-      this.startSnake();
+      document.addEventListener('visibilitychange', this.syncBoard);
+      this.syncBoard();
       this.$nextTick(() => { this._initCardEffects() })
     },
     beforeUnmount() {
+      document.removeEventListener('visibilitychange', this.syncBoard);
       this.stopSnake();
       this.stopClock();
       this._cleanupCardEffects();
     },
 	computed: {
 		isUrl(){
-			const str = this.searchQuery.trim();
+			const str = (this.searchQuery || '').trim();
   			return this.isLikelyUrl(str);
 		},
 		featuredProjects() {
@@ -298,12 +300,12 @@ export default {
 		/* clock pixel positions */
 		clockPixels() {
 			if (this.mode !== 'clock') return new Set();
-			const t = this.clockTime;
-			if (!t || t.length < 8) return new Set();
+			const t = this.snakeCols < 31 ? this.clockTime.slice(0, 5) : this.clockTime;
+			if (!t || t.length < 5) return new Set();
 			const cols = this.snakeCols;
 			const rows = this.snakeRows;
 			const charW = 4;  /* 3 + 1 gap */
-			const totalW = t.length * charW - 1;  /* last char no trailing gap */
+			const totalW = t.length * charW - 1 - (t.length === 5 ? 2 : 0);  /* last char no trailing gap */
 			const startCol = Math.max(0, Math.floor((cols - totalW) / 2));
 			const startRow = Math.max(0, Math.floor((rows - 5) / 2));
 			const set = new Set();
@@ -311,7 +313,9 @@ export default {
 				const ch = t[ci];
 				const glyph = DIGIT_FONT[ch];
 				if (!glyph) continue;
-				const colBase = startCol + ci * charW;
+				// A one-column colon fits HH:MM in the 17-column mobile board.
+                const offset = t.length === 5 ? (ci > 2 ? 2 : ci === 2 ? 1 : 0) : 0;
+                const colBase = startCol + ci * charW - offset;
 				for (let ry = 0; ry < glyph.length; ry++) {
 					const row = startRow + ry;
 					if (row >= rows) break;
@@ -330,17 +334,24 @@ export default {
 		},
 	},
     watch: {
-      xs() { this.initSnake(); },
-      sm() { this.initSnake(); },
-      md() { this.initSnake(); },
-      mode(val) {
-        this.stopSnake();
-        this.stopClock();
-        if (val === 'snake') { this.startSnake(); }
-        if (val === 'clock') { this.startClock(); }
+      snakeCols() {
+        this.initSnake();
+        this.syncBoard();
+      },
+      active: 'syncBoard',
+      mode() {
+        this.clockGlitch = false;
+        this.syncBoard();
       },
     },
     methods:{
+      syncBoard() {
+        this.stopSnake();
+        this.stopClock();
+        if (!this.active || document.hidden) return;
+        if (this.mode === 'snake') this.startSnake();
+        if (this.mode === 'clock') this.startClock();
+      },
       /* ── Card Effects (anime.js) ── */
       _initCardEffects() {
         this._springCleanups = []
@@ -469,7 +480,8 @@ export default {
 
       /* ── Clock ── */
       startClock(){
-        if (this.mode !== 'clock' || this.clockGlitch) return;
+        if (this.mode !== 'clock') return;
+        if (this.clockGlitch) return this.startGlitch();
         if (this.clockTimer) { window.clearTimeout(this.clockTimer); this.clockTimer = null; }
         const tick = () => {
           if (this.mode !== 'clock' || this.clockGlitch) return;
@@ -478,14 +490,14 @@ export default {
           const m = String(now.getMinutes()).padStart(2, '0');
           const s = String(now.getSeconds()).padStart(2, '0');
           this.clockTime = h + ':' + m + ':' + s;
-          this.clockTimer = window.setTimeout(tick, 1020 - now.getMilliseconds());
+          const wait = this.snakeCols < 31 ? 60 - now.getSeconds() : 1;
+          this.clockTimer = window.setTimeout(tick, wait * 1000 + 20 - now.getMilliseconds());
         };
         tick();
       },
       stopClock(){
         if (this.clockTimer) { window.clearTimeout(this.clockTimer); this.clockTimer = null; }
-        if (this._glitchTimer) { window.clearInterval(this._glitchTimer); this._glitchTimer = null; }
-        this.clockGlitch = false;
+        if (this.glitchTimer) { window.clearInterval(this.glitchTimer); this.glitchTimer = null; }
       },
 
       /* ── Shared ── */
@@ -500,14 +512,10 @@ export default {
         }
       },
       toggleGlitch(){
-        if (this.clockGlitch) {
-          window.clearInterval(this._glitchTimer);
-          this._glitchTimer = null;
-          this.clockGlitch = false;
-          this.startClock();
-        } else {
-          if (this.clockTimer) { window.clearTimeout(this.clockTimer); this.clockTimer = null; }
-          this.clockGlitch = true;
+        this.clockGlitch = !this.clockGlitch;
+        this.syncBoard();
+      },
+      startGlitch(){
           const digits = '0123456789';
           const tick = () => {
             let s = '';
@@ -517,8 +525,7 @@ export default {
             this.clockTime = s;
           };
           tick();
-          this._glitchTimer = window.setInterval(tick, 300);
-        }
+          this.glitchTimer = window.setInterval(tick, 300);
       },
       handleCellClick(cell){
         if (this.mode === 'paint') {
@@ -572,8 +579,9 @@ export default {
           if(i !== key) this.projectcards[i].show = false;
         }
       },
-      performSearch() {
-        const q = this.searchQuery.trim();
+      performSearch(event) {
+        if (event?.isComposing || event?.keyCode === 229) return;
+        const q = (this.searchQuery || '').trim();
         if (!q) return;
         // 限制搜索长度防止滥用
         if (q.length > 2048) return;

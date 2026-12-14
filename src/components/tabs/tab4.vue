@@ -140,8 +140,10 @@ export default {
         window.__toggleShimeji?.(true)
       } else {
         window.__toggleShimeji?.(false)
-        const hideCss = document.getElementById('hide-live2d-temp')
-        if (hideCss) hideCss.remove()
+        if (!window.__oml2d) {
+          await window.__loadLivePet?.()
+          return
+        }
         const stage = window.__oml2d?.stage?.element
         if (stage) stage.style.display = 'block'
         if (window.__oml2d?.switchPet) {
